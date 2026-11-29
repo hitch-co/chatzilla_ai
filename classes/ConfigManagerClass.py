@@ -313,7 +313,14 @@ class ConfigManager:
 
     def yaml_gpt_config(self, yaml_data):
         try:
-            self.boteyes_model = yaml_data.get('boteyes', {}).get('model', 'gpt-5.4-nano')
+            boteyes = yaml_data.get('boteyes', {})
+            self.boteyes_model = boteyes.get('model', 'gpt-5.4-nano')
+            self.boteyes_enabled = boteyes.get('enabled', False)
+            self.boteyes_automatic_enabled = boteyes.get('automatic_enabled', False)
+            self.boteyes_automatic_poll_chance = boteyes.get('automatic_poll_chance', 0.5)
+            self.boteyes_automatic_cooldown_seconds = boteyes.get('automatic_cooldown_seconds', 600)
+            self.boteyes_command_cooldown_seconds = boteyes.get('command_cooldown_seconds', 30)
+            self.boteyes_prompt = boteyes.get('prompt', '')
             self.wordcount_veryshort = str(yaml_data['chatbot_config']['wordcounts']['veryshort'])
             self.wordcount_short = str(yaml_data['chatbot_config']['wordcounts']['short']) #2024-06-09: shouldn't these be captured as ints and typecasted when used?
             self.wordcount_medium = str(yaml_data['chatbot_config']['wordcounts']['medium'])

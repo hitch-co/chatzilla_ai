@@ -4,6 +4,7 @@ from twitchio.ext import commands as twitch_commands
 import random
 import os
 import inspect
+import json
 import time
 import numpy as np
 
@@ -86,6 +87,7 @@ class Bot(twitch_commands.Bot):
         self.anybody_there_sent = False
         self.conversation_reply_count = 0
         self.boteyes_screen_choices = []
+        self.last_observe_attempt_at = float('-inf')
         self.task_manager.on_task_ready = self.handle_tasks
         self.loop.create_task(self.task_manager.task_scheduler())
 
@@ -230,7 +232,8 @@ class Bot(twitch_commands.Bot):
                 response_data, response = await self.gpt_function_call_manager.execute_function_call(
                     thread_name=thread_name,
                     assistant_name='conversationdirector',
-                    function_schema=self.config.function_schemas['conversationdirector']
+                    function_schema=self.config.function_schemas['conversationdirector'],
+                    request_context=task.task_dict.get('request_context')
                 )
                 task.future.set_result(response_data)
             except Exception as e:
@@ -274,12 +277,18 @@ class Bot(twitch_commands.Bot):
             
             # Execute the thread
             try:
-                gpt_response = await self.gpt_response_manager.execute_thread( 
-                    thread_name=thread_name, 
-                    assistant_name=assistant_name, 
-                    thread_instructions=thread_instructions,
-                    replacements_dict=replacements_dict
-                )
+                if task.task_dict.get('observation'):
+                    gpt_response = await self._observe_game(task.task_dict)
+                    if gpt_response is None:
+                        task.future.set_result('Observation skipped')
+                        return
+                else:
+                    gpt_response = await self.gpt_response_manager.execute_thread(
+                        thread_name=thread_name,
+                        assistant_name=assistant_name,
+                        thread_instructions=thread_instructions,
+                        replacements_dict=replacements_dict
+                    )
                 self.logger.info(f"...GPT Response successfully generated for thread: {thread_name}")
                 self.logger.debug(f"...GPT response: {gpt_response}")
 
@@ -409,7 +418,7 @@ class Bot(twitch_commands.Bot):
         else:
             self.logger.debug(f"General index service is disabled.")
 
-        if self.config.twitch_bot_gpt_new_users_service is True and self.config.twitch_operator_is_channel_owner:
+        if (self.config.twitch_bot_gpt_new_users_service is True or self.config.flag_returning_users_service is True) and self.config.twitch_operator_is_channel_owner:
             self.logger.debug(f"Starting newusers service")
             self.loop.create_task(self._send_message_to_new_users_task())
         else:
@@ -641,6 +650,12 @@ class Bot(twitch_commands.Bot):
                         )
                 ]   
 
+            eligible_users = [
+                user for user in eligible_users
+                if (user['usertype'] == 'new' and self.config.twitch_bot_gpt_new_users_service is True)
+                or (user['usertype'] == 'returning' and self.config.flag_returning_users_service is True)
+            ]
+
             if not users_not_yet_sent_message_info:
                 self.logger.debug("...No users not yet sent a message.")
                 continue
@@ -764,6 +779,8 @@ class Bot(twitch_commands.Bot):
             return False
         return (self.task_manager.pending_requested_replies > 0
                 or task_dict['conversation_reply_count'] != self.conversation_reply_count
+                or (response_type == 'observe' and (not self.config.boteyes_enabled
+                    or not self.config.boteyes_automatic_enabled or not self.config.chatzilla_screen_device_path))
                 or (response_type == 'respond' and self.message_handler.get_user_message_count_since_last_bot() < self.config.conversation_poll_respond_min_user_messages)
                 or (response_type == 'anybody_there' and self.anybody_there_sent))
 
@@ -872,6 +889,102 @@ class Bot(twitch_commands.Bot):
         )
         task.task_dict['requested_reply'] = True
         await self.task_manager.add_task_to_queue_and_execute(thread_name, task, description="ExecuteThreadTask 'what'")
+
+    async def _observe_game(self, task_dict):
+        automatic = task_dict.get('automatic_response_type') == 'observe'
+        cooldown = (self.config.boteyes_automatic_cooldown_seconds if automatic
+                    else self.config.boteyes_command_cooldown_seconds)
+        unavailable = None
+        if not self.config.boteyes_enabled:
+            unavailable = 'can you get my glasses for me first?'
+        elif not self.config.chatzilla_screen_device_path:
+            unavailable = 'I can see, but its dark in here.. !findgame/!usescreen'
+        elif time.monotonic() - self.last_observe_attempt_at < cooldown:
+            unavailable = 'finding my glasses, back soon'
+        if unavailable:
+            if not automatic:
+                await self._send_channel_message_wrapper(unavailable)
+            return None
+
+        self.last_observe_attempt_at = time.monotonic()
+        captured_at = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+        image = await asyncio.to_thread(boteyes_capture.capture_screen, screen_path=self.config.chatzilla_screen_device_path)
+        image_url = await asyncio.to_thread(boteyes_capture.image_data_url, image)
+        self.logger.info(f'Bot eyes capture: {time.monotonic() - self.last_observe_attempt_at:.2f}s; automatic={automatic}')
+        if self._should_skip_automatic_response(task_dict):
+            return None
+
+        thread_name = task_dict['thread_name']
+        replacements_dict = {
+            'selected_game': self.config.randomfact_selected_game,
+            'bot_archetype': self.config.gpt_bot_archetype_prompt,
+            'max_characters': self.config.assistant_response_max_length
+        }
+        response = await self.gpt_response_manager._create_response(
+            assistant_name=task_dict['assistant_name'],
+            thread_name=thread_name,
+            thread_instructions=self.config.boteyes_prompt,
+            replacements_dict=replacements_dict,
+            text_format=self.config.function_schemas['boteyes'],
+            image_url=image_url,
+            model=self.config.boteyes_model
+        )
+        observation = json.loads(response)
+        decision = observation['decision']
+        visual_context = observation['visual_context'].strip()
+        message = observation['message'].strip()
+        if (decision not in ('comment', 'skip')
+                or (decision == 'comment' and not message)
+                or (decision == 'skip' and message)):
+            raise ValueError('Invalid bot eyes decision/message pairing')
+        self.logger.info(f'Bot eyes decision: {decision}')
+        if visual_context:
+            await self._add_message_to_specified_thread(
+                f'[Private visual observation | captured_at={captured_at} | '
+                f'game={replacements_dict["selected_game"]!r} | not a viewer message] {visual_context}',
+                'user', thread_name
+            )
+        if self._should_skip_automatic_response(task_dict):
+            return None
+        if decision == 'comment':
+            message = await self.gpt_response_manager.execute_thread(
+                assistant_name=task_dict['assistant_name'],
+                thread_name=thread_name,
+                thread_instructions=self.config.boteyes_prompt + '\nFor this shortening request, preserve the existing claims and return only the shortened Twitch message, never JSON or visual_context.',
+                replacements_dict=replacements_dict,
+                response_text=message,
+                model=self.config.boteyes_model
+            )
+            recent_messages = self.gpt_thread_mgr.threads[thread_name]['messages'][-20:]
+            if message.strip() and not any(
+                    entry['role'] == 'assistant' and entry['content'].strip().casefold() == message.strip().casefold()
+                    for entry in recent_messages):
+                return message
+            self.logger.info('Bot eyes comment skipped: empty or repeated text')
+        if not automatic:
+            await self._send_channel_message_wrapper('Nothing new I can confidently add from this frame.')
+        return None
+
+    @twitch_commands.command(name='observe', aliases=('m_observe',))
+    async def observe(self, ctx):
+        if not (ctx.message.author.is_mod or ctx.message.author.name.lower() == self.config.twitch_bot_channel_name.lower()):
+            await self._send_channel_message_wrapper('Game observations are for the broadcaster and moderators.')
+            return
+        task = CreateExecuteThreadTask(
+            thread_name='chatformemsgs',
+            assistant_name='chatforme',
+            thread_instructions=self.config.boteyes_prompt,
+            replacements_dict={},
+            tts_voice=self.config.tts_voice_randomfact
+        )
+        task.task_dict['observation'] = True
+        task.task_dict['requested_reply'] = True
+        task.task_dict['conversation_reset'] = True
+        try:
+            await self.task_manager.add_task_to_queue_and_execute('chatformemsgs', task, description='Observe game')
+        except Exception:
+            self.logger.exception('Game observation failed')
+            await self._send_channel_message_wrapper('Could not complete the game observation. If the monitor changed, use !findgame and !usescreen. See the local log for details.')
 
     async def _find_game_screen(self):
         self.config.chatzilla_screen_device_path = ''
@@ -1608,6 +1721,13 @@ class Bot(twitch_commands.Bot):
                 thread_name = 'chatformemsgs'
                 tts_voice = self.config.tts_voice_randomfact
 
+                observe_available = (
+                    not woke_early and self.config.boteyes_enabled and self.config.boteyes_automatic_enabled
+                    and bool(self.config.chatzilla_screen_device_path)
+                    and time.monotonic() - self.last_observe_attempt_at >= self.config.boteyes_automatic_cooldown_seconds
+                    and random.random() < self.config.boteyes_automatic_poll_chance
+                )
+
                 # Correctly pass the topics data structure to _pick_random_category and set a random character (used for 'fact' responses)
                 topic, subtopic = self._pick_random_category(data=self.config.randomfact_topics)
                 area, subarea = self._pick_random_category(data=self.config.randomfact_areas)
@@ -1621,7 +1741,14 @@ class Bot(twitch_commands.Bot):
                 # Execute the function call and handle exceptions gracefully
                 try:
                     task = BaseTask(thread_name)
-                    task.task_dict = {'type': 'conversation_director', 'thread_name': thread_name}
+                    task.task_dict = {
+                        'type': 'conversation_director', 'thread_name': thread_name,
+                        'request_context': json.dumps({
+                            'observe_available': observe_available,
+                            'scheduled_poll': not woke_early,
+                            'selected_game': self.config.randomfact_selected_game
+                        })
+                    }
                     await self.task_manager.add_task_to_queue_and_execute(thread_name, task, description='Conversation director')
                     response_data = task.future.result()
                     if response_data is None:
@@ -1639,7 +1766,7 @@ class Bot(twitch_commands.Bot):
 
                 if self.task_manager.pending_requested_replies or conversation_reply_count != self.conversation_reply_count:
                     continue
-                if response_type_result not in ['respond', 'fact', 'anybody_there']:
+                if response_type_result not in ['respond', 'fact', 'anybody_there', 'observe']:
                     response_type_result = 'fact'
                     self.logger.warning(f"Unexpected response_type_result: {response_type_result}. Defaulting to 'fact'.")
                 if (response_type_result == 'respond'
@@ -1648,12 +1775,17 @@ class Bot(twitch_commands.Bot):
                     response_type_result = 'fact'
                 if response_type_result == 'anybody_there' and self.anybody_there_sent:
                     response_type_result = 'fact'
+                if response_type_result == 'observe' and not observe_available:
+                    response_type_result = 'fact'
 
                 # Set the prompt based on the response type
                 if response_type_result == 'respond':
                     selected_prompt = self.config.randomfact_response
                 elif response_type_result == 'anybody_there':
                     selected_prompt = self.config.randomfact_anybody_there
+                elif response_type_result == 'observe':
+                    selected_prompt = self.config.boteyes_prompt
+                    assistant_name = 'chatforme'
                 else:
                     selected_prompt = self.config.randomfact_prompt
                     task = AddMessageTask(
@@ -1689,6 +1821,7 @@ class Bot(twitch_commands.Bot):
                     tts_voice=tts_voice
                 )
                 task.task_dict['automatic_response_type'] = response_type_result
+                task.task_dict['observation'] = response_type_result == 'observe'
                 task.task_dict['conversation_reply_count'] = conversation_reply_count
                 task.task_dict['conversation_reset'] = True
                 await self.task_manager.add_task_to_queue_and_execute(thread_name, task, description="ExecuteThreadTask 'randomfact_task'")

@@ -1,6 +1,7 @@
 import asyncio
 import json
 import re
+import time
 
 from collections import defaultdict
 from typing import Dict, List, Callable
@@ -80,7 +81,8 @@ class GPTFunctionCallManager(GPTBaseClass):
             thread_name: str, 
             assistant_name: str, 
             function_schema: json, 
-            get_response=False
+            get_response=False,
+            request_context=None
             ):
         """Returns the structured decision and no follow-up chat response."""
         if get_response:
@@ -101,7 +103,7 @@ class GPTFunctionCallManager(GPTBaseClass):
             response = await self.gpt_response_manager._create_response(
                 assistant_name=assistant_name,
                 thread_name=thread_name,
-                thread_instructions=assistant['instructions'],
+                thread_instructions=assistant['instructions'] + (f'\nCurrent poll context: {request_context}' if request_context else ''),
                 text_format=text_format
             )
             output_data = json.loads(response)
@@ -345,7 +347,7 @@ class GPTResponseManager(GPTBaseClass):
         self.logger.info(f'Game screen detection usage: {response.usage}')
         return list(dict.fromkeys(result))
 
-    async def _create_response(self, assistant_name, thread_name, thread_instructions, replacements_dict=None, text_format=None):
+    async def _create_response(self, assistant_name, thread_name, thread_instructions, replacements_dict=None, text_format=None, image_url=None, model=None):
         assistant = self.gpt_assistant_manager.assistants[assistant_name]
         final_thread_instructions = utils.populate_placeholders(
             logger=self.logger,
@@ -360,18 +362,32 @@ class GPTResponseManager(GPTBaseClass):
             )
             final_thread_instructions += f"\n{response_style}\nYour bot archetype is: {self.yaml_data.gpt_bot_archetype_prompt}."
         messages = list(self.gpt_thread_manager.threads[thread_name]['messages'])
+        client = self.gpt_client
+        timeout = self.max_waittime_for_gpt_response
+        if model is not None:
+            messages = messages[-20:]
+            client = client.with_options(max_retries=0)
+            timeout = 20
+        if image_url is not None:
+            messages.append({'role': 'user', 'content': [
+                {'type': 'input_text', 'text': 'Observe this fresh frame using the launch game hint and observation instructions.'},
+                {'type': 'input_image', 'image_url': image_url, 'detail': 'high'}
+            ]})
         response_options = {}
         if text_format is not None:
             response_options['text'] = {'format': text_format}
+        started_at = time.monotonic()
         response = await asyncio.to_thread(
-            self.gpt_client.responses.create,
-            model=assistant['model'],
+            client.responses.create,
+            model=model or assistant['model'],
             instructions=final_thread_instructions if messages else None,
             input=messages or [{'role': 'developer', 'content': final_thread_instructions}],
             store=False,
-            timeout=self.max_waittime_for_gpt_response,
+            timeout=timeout,
             **response_options
         )
+        if model is not None:
+            self.logger.info(f'Bot eyes model request: {time.monotonic() - started_at:.2f}s; usage: {response.usage}')
         if response.status != 'completed':
             raise RuntimeError(f"Response {response.id} did not complete: status={response.status}, error={response.error}, incomplete_details={response.incomplete_details}")
         if not response.output_text.strip():
@@ -383,7 +399,9 @@ class GPTResponseManager(GPTBaseClass):
         assistant_name: str, 
         thread_name: str, 
         thread_instructions: str, 
-        replacements_dict=None
+        replacements_dict=None,
+        response_text=None,
+        model=None
         ) -> str:
         """
         Executes the workflow to get the GPT assistant's response to a thread.
@@ -392,6 +410,8 @@ class GPTResponseManager(GPTBaseClass):
             assistant_name (str): The local assistant configuration name.
             thread_name (str): The local message history name.
             thread_instructions (str): Instructions for the assistant.
+            response_text (str): Already generated text to shorten/format without generating again.
+            model (str): Optional observation model override, also used for shortening.
 
         Returns:
             The final response message from the assistant.
@@ -400,11 +420,12 @@ class GPTResponseManager(GPTBaseClass):
         self.logger.info(f"...Thread_instructions: {thread_instructions[0:50]}...")
 
         try:
-            extracted_message = await self._create_response(
+            extracted_message = response_text if response_text is not None else await self._create_response(
                 assistant_name=assistant_name,
                 thread_name=thread_name,
                 thread_instructions=thread_instructions,
-                replacements_dict=replacements_dict
+                replacements_dict=replacements_dict,
+                model=model
             )        
             self.logger.debug(f"...Extracted message and length: ({len(extracted_message)}) Message: {extracted_message}")
         except Exception as e:
@@ -431,7 +452,8 @@ class GPTResponseManager(GPTBaseClass):
                     assistant_name=assistant_name,
                     thread_name=thread_name,
                     thread_instructions=self.yaml_data.shorten_response_length_prompt,
-                    replacements_dict=replacements_dict
+                    replacements_dict=replacements_dict,
+                    model=model
                 )
             except Exception as e:
                 self.logger.error(f"...Error running assistant on thread")

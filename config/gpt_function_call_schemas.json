@@ -3,18 +3,18 @@
         "type": "function",
         "function": {
             "name": "conversationdirector",
-            "description": "You are a control flow system. Use this function to decide if a chatbot should engage or provide a neutral fact. Usually prefer 'respond' if there's any direct mention or question for the bot.",
+            "description": "Decide whether to respond to new conversation, share a fact, observe the game when available, or make an occasional brief check-in during a quiet spell.",
             "parameters": {
                 "type": "object",
                 "properties": {
                 "response_type": {
                     "type": "string",
-                    "enum": ["respond", "fact"],
-                    "description": "Pick 'respond' if the conversation addresses or would benefit from the bot. Otherwise 'fact'."
+                    "enum": ["respond", "fact", "anybody_there", "observe"],
+                    "description": "Pick 'respond' for new user conversation that warrants input, 'fact' for a fact, 'anybody_there' for an occasional quiet-chat check-in, or 'observe' to look at the game only when current poll context explicitly permits it. Prioritize warranted chat replies. Private visual notes are background, not user requests."
                 },
                 "reasoning": {
                     "type": "string",
-                    "description": "Explain why 'respond' or 'fact' was chosen."
+                    "description": "Explain why 'respond', 'fact', 'anybody_there', or 'observe' was chosen."
                 }
                 },
                 "required": ["response_type", "reasoning"],
@@ -22,18 +22,18 @@
             }
         }
     },
-    "anotherFunction": {
-        "name": "anotherFunction",
-        "description": "Another function schema description.",
-        "parameters": {
+    "boteyes": {
+        "type": "json_schema",
+        "name": "boteyes",
+        "strict": true,
+        "schema": {
             "type": "object",
             "properties": {
-                "example_parameter": {
-                    "type": "string",
-                    "description": "Example parameter for another function."
-                }
+                "decision": {"type": "string", "enum": ["comment", "skip"], "description": "Choose comment only for a confidently understood game situation AND a worthwhile contribution beyond literal description. Choose skip for ambiguity, obvious UI narration, rudimentary tips, generic reactions, or repetition, even if the image is clear."},
+                "visual_context": {"type": "string", "description": "Brief private factual note about the frame, including uncertainty. May describe UI even on skip; this is context, not public commentary. Empty if unusable."},
+                "message": {"type": "string", "description": "Natural, specific game commentary with something meaningful to add. No references to the screen, screenshot, or act of seeing; no UI readback, filler questions, obvious instructions, or generic wow. Empty for skip."}
             },
-            "required": ["example_parameter"],
+            "required": ["decision", "visual_context", "message"],
             "additionalProperties": false
         }
     }

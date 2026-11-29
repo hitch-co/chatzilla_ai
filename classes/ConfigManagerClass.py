@@ -267,6 +267,7 @@ class ConfigManager:
 
             # Chatzilla related
             self.chatzilla_mic_device_name = os.getenv('CHATZILLA_MIC_DEVICE_NAME')
+            self.chatzilla_screen_device_path = os.getenv('CHATZILLA_SCREEN_DEVICE_PATH', '')
 
             # GCP Related
             self.google_service_account_credentials_file = os.getenv('GOOGLE_SERVICE_ACCOUNT_CREDENTIALS_FILE')
@@ -278,7 +279,7 @@ class ConfigManager:
             self.twitch_bot_display_name = os.getenv('CHATZILLA_DISPLAY_NAME')
             self.twitch_bot_operatorname = os.getenv('CHATZILLA_OPERATORNAME')
             self.twitch_bot_channel_name = os.getenv('CHATZILLA_CHANNEL_NAME')
-            self.twitch_bot_moderators = os.getenv('CHATZILLA_MODERATORS')
+            self.twitch_bot_moderators = [mod.strip().lower() for mod in os.getenv('CHATZILLA_MODERATORS', '').split(',') if mod.strip()]
             self.twitch_operator_is_channel_owner = self.twitch_bot_operatorname == self.twitch_bot_channel_name 
         except Exception as e:
             self.logger.error(f"Error in update_config_from_env(): {e}")
@@ -312,6 +313,14 @@ class ConfigManager:
 
     def yaml_gpt_config(self, yaml_data):
         try:
+            boteyes = yaml_data.get('boteyes', {})
+            self.boteyes_model = boteyes.get('model', 'gpt-5.4-nano')
+            self.boteyes_enabled = boteyes.get('enabled', False)
+            self.boteyes_automatic_enabled = boteyes.get('automatic_enabled', False)
+            self.boteyes_automatic_poll_chance = boteyes.get('automatic_poll_chance', 0.5)
+            self.boteyes_automatic_cooldown_seconds = boteyes.get('automatic_cooldown_seconds', 600)
+            self.boteyes_command_cooldown_seconds = boteyes.get('command_cooldown_seconds', 30)
+            self.boteyes_prompt = boteyes.get('prompt', '')
             self.wordcount_veryshort = str(yaml_data['chatbot_config']['wordcounts']['veryshort'])
             self.wordcount_short = str(yaml_data['chatbot_config']['wordcounts']['short']) #2024-06-09: shouldn't these be captured as ints and typecasted when used?
             self.wordcount_medium = str(yaml_data['chatbot_config']['wordcounts']['medium'])
@@ -511,6 +520,8 @@ class ConfigManager:
     def yaml_randomfact_json(self, yaml_data):
         try:
             self.randomfact_sleeptime = yaml_data['chatforme_randomfacts']['randomfact_sleeptime']
+            self.conversation_poll_message_count_threshold = yaml_data['conversation_poll']['message_count_threshold']
+            self.conversation_poll_respond_min_user_messages = yaml_data['conversation_poll']['respond_min_user_messages']
             self.randomfact_selected_game = os.getenv('CHATZILLA_SELECTED_GAME')
             self.randomfact_selected_stream = os.getenv('CHATZILLA_SELECTED_STREAM')
                             
@@ -525,6 +536,7 @@ class ConfigManager:
 
             self.randomfact_prompt = yaml_data['chatforme_randomfacts']['randomfact_types'][selected_type]['randomfact_prompt']
             self.randomfact_response = yaml_data['chatforme_randomfacts']['randomfact_types'][selected_type]['randomfact_response']
+            self.randomfact_anybody_there = yaml_data['chatforme_randomfacts']['randomfact_anybody_there']
 
             self.randomfact_topics_json_filepath = yaml_data['chatforme_randomfacts']['randomfact_types'][selected_type]['topics_injection_file_path']
             self.randomfact_topics = utils.load_json(path_or_dir=self.randomfact_topics_json_filepath)
@@ -550,7 +562,7 @@ class ConfigManager:
 
             self.twitch_bot_scope = yaml_data['twitch-app']['twitch_bot_scope']
 
-            self.gpt_model = yaml_data.get('openai-api',{}).get('assistant_model', 'gpt-3.5-turbo') 
+            self.gpt_model = yaml_data.get('openai-api',{}).get('assistant_model', 'gpt-4o-mini')
             self.gpt_model_davinci = yaml_data.get('openai-api',{}).get('assistant_model_davinci', 'gpt-3.05-turbo') 
 
             self.tts_model = yaml_data.get('openai-api', {}).get('tts_model','tts-1')

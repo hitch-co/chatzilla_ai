@@ -3,6 +3,7 @@ from models.task import AddMessageTask
 from my_modules import my_logging
 import hashlib
 import re
+from collections import deque
 
 runtime_logger_level = 'INFO'
 
@@ -31,6 +32,15 @@ class MessageHandler:
         # Message_history_raw
         self.message_history_raw = []
         self.all_msg_history_gptdict = []
+        self.recent_message_metadata = deque(maxlen=msg_history_limit)
+
+    def get_user_message_count_since_last_bot(self):
+        count = 0
+        for message in reversed(self.recent_message_metadata):
+            if message['role'] == 'assistant':
+                break
+            count += 1
+        return count
 
     def _generate_message_id(self, channel: str, user_id: str, timestamp: str, content: str) -> str:
         unique_string = f"{channel}_{user_id}_{timestamp}_{content}"
@@ -183,7 +193,7 @@ class MessageHandler:
             self.logger.info(f"Message '{message_content}' is a command and will not be added to the thread history.")
             return
     
-         # Add user to users list if its not the bot (NOTE: GPT DOES THIS ALREADY FOR BOT RESPONSES, so we don't add bot messages to the message history)
+        # Delivered bot replies are recorded by the send wrapper; ignore their Twitch echoes.
         if message_metadata['message_author'] is not None and message_username != self.config.twitch_bot_username and message_metadata['name'] != "_unknown":
             task = AddMessageTask(thread_name, message_content_w_username, message_role)
             await self.task_manager.add_task_to_queue(thread_name, task)
@@ -194,7 +204,7 @@ class MessageHandler:
             # await task.future 
 
         else:
-            self.logger.info(f"Message author is the bot '{message_username}', messager not added to queue (already handled by GPT thread)")
+            self.logger.info(f"Message author is the bot '{message_username}', message not added to queue (recorded after successful delivery)")
 
     # TODO: This is almost ready for deprecation.  Need to decide if its possible
     # to use the GPT response manager to handle all message history or optionally

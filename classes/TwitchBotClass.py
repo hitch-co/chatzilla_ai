@@ -11,6 +11,7 @@ from models.task import BaseTask, AddMessageTask, CreateExecuteThreadTask, Creat
 
 from my_modules.my_logging import create_logger
 from my_modules import utils
+from my_modules import boteyes_capture
 import my_modules.adjustable_sleep_task as adjustable_sleep_task
 
 from classes.TwitchAPI import TwitchAPI
@@ -84,6 +85,7 @@ class Bot(twitch_commands.Bot):
         self.randomfact_run_in_progress = False
         self.anybody_there_sent = False
         self.conversation_reply_count = 0
+        self.boteyes_screen_choices = []
         self.task_manager.on_task_ready = self.handle_tasks
         self.loop.create_task(self.task_manager.task_scheduler())
 
@@ -231,6 +233,24 @@ class Bot(twitch_commands.Bot):
                     function_schema=self.config.function_schemas['conversationdirector']
                 )
                 task.future.set_result(response_data)
+            except Exception as e:
+                task.future.set_exception(e)
+
+        elif task_type == "find_game_screen":
+            try:
+                await self._find_game_screen()
+                task.future.set_result('Game screen search completed')
+            except Exception as e:
+                task.future.set_exception(e)
+
+        elif task_type == "select_game_screen":
+            try:
+                screen_path = task.task_dict['screen_path']
+                await asyncio.to_thread(boteyes_capture.capture_screen, screen_path=screen_path)
+                self.config.chatzilla_screen_device_path = screen_path
+                self.boteyes_screen_choices = []
+                await self._send_channel_message_wrapper('Bot eyes monitor confirmed for this run.')
+                task.future.set_result('Game screen selected')
             except Exception as e:
                 task.future.set_exception(e)
 
@@ -852,6 +872,71 @@ class Bot(twitch_commands.Bot):
         )
         task.task_dict['requested_reply'] = True
         await self.task_manager.add_task_to_queue_and_execute(thread_name, task, description="ExecuteThreadTask 'what'")
+
+    async def _find_game_screen(self):
+        self.config.chatzilla_screen_device_path = ''
+        self.boteyes_screen_choices = []
+        screens = await asyncio.to_thread(boteyes_capture.get_screens)
+        if not screens:
+            raise RuntimeError('No attached monitors found')
+        self.boteyes_screen_choices = screens
+        for index, screen in enumerate(screens):
+            await self._send_channel_message_wrapper(f'Screen {index}: {boteyes_capture.screen_label(screen)}')
+        screen_images = []
+        for index, screen in enumerate(screens):
+            try:
+                image = await asyncio.to_thread(boteyes_capture.capture_screen, screen_path=screen['path'])
+                image_url = await asyncio.to_thread(boteyes_capture.image_data_url, image)
+                screen_images.append((index, image_url))
+            except Exception:
+                self.logger.exception(f'Could not capture screen {index} for game detection')
+        if not screen_images:
+            raise RuntimeError('No monitor could be captured')
+        matches = await self.gpt_response_manager.find_game_screen(
+            screen_images, self.config.randomfact_selected_game
+        )
+        if len(matches) == 1:
+            message = f'Likely game screen: {matches[0]}. Confirm with !usescreen {matches[0]}.'
+        elif matches:
+            message = f'Multiple possible game screens: {", ".join(map(str, matches))}. Choose with !usescreen <number>.'
+        else:
+            message = 'No clear game screen found. Choose one of the listed monitors with !usescreen <number>, or rerun !findgame.'
+        await self._send_channel_message_wrapper(message)
+
+    @twitch_commands.command(name='findgame', aliases=('m_findgame',))
+    async def findgame(self, ctx):
+        if not (ctx.message.author.is_mod or ctx.message.author.name.lower() == self.config.twitch_bot_channel_name.lower()):
+            await self._send_channel_message_wrapper('Screen selection is for the broadcaster and moderators.')
+            return
+        self.config.chatzilla_screen_device_path = ''
+        self.boteyes_screen_choices = []
+        task = BaseTask('chatformemsgs')
+        task.task_dict = {'type': 'find_game_screen', 'thread_name': 'chatformemsgs', 'requested_reply': True}
+        try:
+            await self.task_manager.add_task_to_queue_and_execute('chatformemsgs', task, description='Find game screen')
+        except Exception:
+            self.logger.exception('Game screen search failed')
+            await self._send_channel_message_wrapper('Screen search failed; bot eyes remains unselected. Use !usescreen with a listed number, or rerun !findgame. See the local log for details.')
+
+    @twitch_commands.command(name='usescreen', aliases=('m_usescreen',))
+    async def usescreen(self, ctx, screen_number: int = None):
+        if not (ctx.message.author.is_mod or ctx.message.author.name.lower() == self.config.twitch_bot_channel_name.lower()):
+            await self._send_channel_message_wrapper('Screen selection is for the broadcaster and moderators.')
+            return
+        if screen_number is None or not 0 <= screen_number < len(self.boteyes_screen_choices):
+            await self._send_channel_message_wrapper('Run !findgame first, then choose one of its listed screen numbers.')
+            return
+        screen_path = self.boteyes_screen_choices[screen_number]['path']
+        task = BaseTask('chatformemsgs')
+        task.task_dict = {
+            'type': 'select_game_screen', 'thread_name': 'chatformemsgs',
+            'requested_reply': True, 'screen_path': screen_path
+        }
+        try:
+            await self.task_manager.add_task_to_queue_and_execute('chatformemsgs', task, description='Select game screen')
+        except Exception:
+            self.logger.exception('Game screen selection failed')
+            await self._send_channel_message_wrapper('Could not select that screen. Run !findgame to refresh the monitor list.')
 
     @twitch_commands.command(name='commands', aliases=["p_commands"])
     async def showcommands(self, ctx):

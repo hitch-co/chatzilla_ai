@@ -7,7 +7,7 @@ spellcheck_commands_filename: '.\data\rules\command_spellcheck_terms.json'
 #Flask App
 twitch-app:
   twitch_bot_gpt_hello_world: True
-  twitch_bot_gpt_new_users_service: True
+  twitch_bot_gpt_new_users_service: False
   twitch_bot_gpt_returning_users_faiss_service: True
   twitch_bot_faiss_general_index_service: False
   twitch_bot_faiss_testing_active: False
@@ -18,6 +18,9 @@ twitch-vasion:
 #########################
 #########################
 #OpenAI
+boteyes:
+  model: "gpt-5.4-nano"
+
 openai-api:
   
   #######################################

@@ -88,6 +88,19 @@ if "!CHATZILLA_MIC_DEVICE_NAME!"=="" (
 )
 echo Selected Audio Device: !CHATZILLA_MIC_DEVICE_NAME!
 
+set "CHATZILLA_SCREEN_DEVICE_PATH="
+set "CHATZILLA_SCREEN_RUNTIME_ENV_BAT=%TEMP%\chatzilla_screen_device_env_%RANDOM%.bat"
+python config/startup_screen_devices.py --runtime-env-bat "!CHATZILLA_SCREEN_RUNTIME_ENV_BAT!" || (
+    echo Screen setup failed. Exiting.
+    exit /b 1
+)
+if not exist "!CHATZILLA_SCREEN_RUNTIME_ENV_BAT!" (
+    echo Screen setup did not produce a runtime environment file. Exiting.
+    exit /b 1
+)
+call "!CHATZILLA_SCREEN_RUNTIME_ENV_BAT!"
+del /q "!CHATZILLA_SCREEN_RUNTIME_ENV_BAT!"
+
 echo ...starting twitch_bot.py
 python twitch_bot.py
 pause

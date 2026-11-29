@@ -267,6 +267,7 @@ class ConfigManager:
 
             # Chatzilla related
             self.chatzilla_mic_device_name = os.getenv('CHATZILLA_MIC_DEVICE_NAME')
+            self.chatzilla_screen_device_path = os.getenv('CHATZILLA_SCREEN_DEVICE_PATH', '')
 
             # GCP Related
             self.google_service_account_credentials_file = os.getenv('GOOGLE_SERVICE_ACCOUNT_CREDENTIALS_FILE')
@@ -312,6 +313,7 @@ class ConfigManager:
 
     def yaml_gpt_config(self, yaml_data):
         try:
+            self.boteyes_model = yaml_data.get('boteyes', {}).get('model', 'gpt-5.4-nano')
             self.wordcount_veryshort = str(yaml_data['chatbot_config']['wordcounts']['veryshort'])
             self.wordcount_short = str(yaml_data['chatbot_config']['wordcounts']['short']) #2024-06-09: shouldn't these be captured as ints and typecasted when used?
             self.wordcount_medium = str(yaml_data['chatbot_config']['wordcounts']['medium'])

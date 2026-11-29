@@ -57,6 +57,7 @@ dependencies:
       - debugpy==1.8.0
       - decorator==5.1.1
       - distro==1.8.0
+      - dxcam==0.3.0
       - elevenlabs==0.2.26
       - executing==2.0.1
       - feedfinder2==0.0.4
